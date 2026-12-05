@@ -9,7 +9,8 @@ import os
 import unittest
 
 from split_hmac import (
-    sha256, hmac_sha256, split_message, split_hmac, verify_split_hmac, to_hex,
+    sha256, hmac_sha256, split_message, join_message, derive_keys,
+    naive_split_hmac, split_hmac, verify_split_hmac, to_hex,
 )
 
 
@@ -56,16 +57,33 @@ class TestHMAC(unittest.TestCase):
 
 class TestSplitHMAC(unittest.TestCase):
     def test_split(self):
-        self.assertEqual(split_message(b"abcdef"), (b"abc", b"def"))
-        self.assertEqual(split_message(b"abcde"), (b"ab", b"cde"))
+        self.assertEqual(split_message(b"abcdef"), (b"ace", b"bdf"))
+        self.assertEqual(split_message(b"abcde"), (b"ace", b"bd"))
+        self.assertEqual(split_message(b"a"), (b"a", b""))
         self.assertEqual(split_message(b""), (b"", b""))
 
-    def test_tag_is_concatenation(self):
+    def test_split_is_invertible(self):
+        for n in range(0, 40):
+            msg = os.urandom(n)
+            self.assertEqual(join_message(*split_message(msg)), msg)
+
+    def test_tag_structure(self):
         key, msg = b"secret", b"hello world!"
+        k1, k2, k3 = derive_keys(key)
+        t1 = hmac_sha256(k1, b"hlowrd")
+        t2 = hmac_sha256(k2, b"el ol!")
         tag = split_hmac(key, msg)
-        self.assertEqual(len(tag), 64)
-        self.assertEqual(tag[:32], hmac_sha256(key, b"hello "))
-        self.assertEqual(tag[32:], hmac_sha256(key, b"world!"))
+        self.assertEqual(len(tag), 32)
+        self.assertEqual(tag, hmac_sha256(k3, t1 + t2))
+
+    def test_subkeys_distinct(self):
+        k1, k2, k3 = derive_keys(b"secret")
+        self.assertEqual(len({k1, k2, k3}), 3)
+
+    def test_parts_not_swappable(self):
+        # Swapping part contents must change the tag (separate K1 / K2).
+        key = b"secret"
+        self.assertNotEqual(split_hmac(key, b"abab"), split_hmac(key, b"baba"))
 
     def test_verify(self):
         key, msg = b"secret", b"transfer 100 to Alice"
@@ -74,21 +92,35 @@ class TestSplitHMAC(unittest.TestCase):
         self.assertFalse(verify_split_hmac(b"wrong", msg, tag))
         self.assertFalse(verify_split_hmac(key, msg + b"0", tag))
         tampered = bytearray(tag)
-        tampered[40] ^= 1
+        tampered[20] ^= 1
         self.assertFalse(verify_split_hmac(key, msg, bytes(tampered)))
 
-    def test_mix_and_match_forgery(self):
-        """Weakness of the scheme: halves are signed independently, so halves
-        of two messages of the same length can be swapped together with their
-        tag halves, giving a valid tag for a message the key holder never signed."""
-        key = b"secret"
-        m1, m2 = b"pay Bob $10", b"pay Eve $99"
-        t1, t2 = split_hmac(key, m1), split_hmac(key, m2)
-        a1, _ = split_message(m1)
-        _, b2 = split_message(m2)
-        forged_msg = a1 + b2            # b"pay B" + b"ve $99"
-        forged_tag = t1[:32] + t2[32:]
-        self.assertTrue(verify_split_hmac(key, forged_msg, forged_tag))
+
+class TestMixAndMatch(unittest.TestCase):
+    """Attacker sees tags of m1 and m2 and builds a message from part 1 of m1
+    and part 2 of m2, which the key holder never signed."""
+    key = b"secret"
+    m1, m2 = b"pay Bob $10", b"pay Eve $99"
+
+    def forged_message(self):
+        p1, _ = split_message(self.m1)
+        _, p2 = split_message(self.m2)
+        return join_message(p1, p2)     # b"pay Bvb $90"
+
+    def test_naive_scheme_is_forgeable(self):
+        t1 = naive_split_hmac(self.key, self.m1)
+        t2 = naive_split_hmac(self.key, self.m2)
+        forged = self.forged_message()
+        self.assertNotIn(forged, (self.m1, self.m2))
+        self.assertEqual(naive_split_hmac(self.key, forged), t1[:32] + t2[32:])
+
+    def test_two_level_scheme_resists(self):
+        t1 = split_hmac(self.key, self.m1)
+        t2 = split_hmac(self.key, self.m2)
+        forged = self.forged_message()
+        # No combination of the observed tags verifies the forged message.
+        for candidate in (t1, t2, t1[:16] + t2[16:], t2[:16] + t1[16:]):
+            self.assertFalse(verify_split_hmac(self.key, forged, candidate))
 
 
 if __name__ == "__main__":

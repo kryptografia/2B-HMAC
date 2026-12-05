@@ -1,7 +1,8 @@
 """
 HMAC-SHA256 implemented from scratch, plus a "split" variant:
-the message is cut into two halves, each half is signed separately
-with HMAC, and the two tags are concatenated.
+the message is split byte by byte (even / odd positions) into two parts,
+each part is signed separately with HMAC, and the two tags are bound
+together by a final HMAC (see split_hmac).
 
 Only basic built-ins are used (int arithmetic, bytes/bytearray, len, range).
 No hashlib, hmac, struct or other library modules.
@@ -138,19 +139,66 @@ def hmac_sha256(key, message):
 
 
 # ---------------------------------------------------------------------------
-# The twist: split the message in two, sign each half, join the tags.
+# The twist: split the message byte by byte into two parts, sign each part.
 # ---------------------------------------------------------------------------
 
 def split_message(message):
-    """Split into two halves; for odd lengths the second half is one byte longer."""
-    mid = len(message) // 2
-    return message[:mid], message[mid:]
+    """Interleaved split: even-indexed bytes -> part 1, odd-indexed -> part 2.
+
+    The split is injective: (part1, part2) determine the message uniquely
+    (len(part1) - len(part2) is always 0 or 1), so different messages
+    always give different pairs of parts.
+    """
+    return message[0::2], message[1::2]
+
+
+def join_message(part1, part2):
+    """Inverse of split_message."""
+    out = bytearray()
+    for i in range(len(part1)):
+        out.append(part1[i])
+        if i < len(part2):
+            out.append(part2[i])
+    return bytes(out)
+
+
+def naive_split_hmac(key, message):
+    """INSECURE: 64-byte tag HMAC(key, part1) || HMAC(key, part2).
+
+    The parts are not bound together, so parts (and their tag halves) of two
+    signed messages can be mixed into a valid tag for an unsigned message.
+    Kept only for comparison / demonstration.
+    """
+    part1, part2 = split_message(message)
+    return hmac_sha256(key, part1) + hmac_sha256(key, part2)
+
+
+def derive_keys(key):
+    """Derive three independent-looking subkeys from the master key."""
+    return (
+        hmac_sha256(key, b"part-1"),
+        hmac_sha256(key, b"part-2"),
+        hmac_sha256(key, b"combine"),
+    )
 
 
 def split_hmac(key, message):
-    """Return a 64-byte tag: HMAC(key, first_half) || HMAC(key, second_half)."""
-    first, second = split_message(message)
-    return hmac_sha256(key, first) + hmac_sha256(key, second)
+    """Two-level split HMAC, 32-byte tag:
+
+        T1  = HMAC(K1, part1)
+        T2  = HMAC(K2, part2)        (T1 and T2 are independent computations)
+        tag = HMAC(K3, T1 || T2)
+
+    Distinct messages -> distinct (part1, part2) -> (T1, T2) distinct except
+    with negligible probability -> the outer HMAC sees a fresh input.
+    Separate K1/K2 stop the two parts from being swapped with each other;
+    the outer HMAC binds the parts, so mixing parts of messages fails.
+    """
+    k1, k2, k3 = derive_keys(key)
+    part1, part2 = split_message(message)
+    t1 = hmac_sha256(k1, part1)
+    t2 = hmac_sha256(k2, part2)
+    return hmac_sha256(k3, t1 + t2)
 
 
 def constant_time_equal(a, b):
@@ -182,10 +230,14 @@ if __name__ == "__main__":
 
     key = sys.argv[1].encode()
     msg = sys.argv[2].encode()
-    first, second = split_message(msg)
+    part1, part2 = split_message(msg)
+    k1, k2, k3 = derive_keys(key)
+    t1 = hmac_sha256(k1, part1)
+    t2 = hmac_sha256(k2, part2)
 
-    print("part 1     :", first)
-    print("part 2     :", second)
-    print("HMAC part 1:", to_hex(hmac_sha256(key, first)))
-    print("HMAC part 2:", to_hex(hmac_sha256(key, second)))
-    print("split HMAC :", to_hex(split_hmac(key, msg)))
+    print("part 1 (even bytes):", part1)
+    print("part 2 (odd bytes) :", part2)
+    print("T1 = HMAC(K1, p1)  :", to_hex(t1))
+    print("T2 = HMAC(K2, p2)  :", to_hex(t2))
+    print("tag = HMAC(K3,T1T2):", to_hex(split_hmac(key, msg)))
+    print("plain HMAC (ref)   :", to_hex(hmac_sha256(key, msg)))
