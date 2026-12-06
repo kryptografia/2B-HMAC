@@ -1,20 +1,6 @@
-"""
-HMAC-SHA256 implemented from scratch, plus a "split" variant:
-the message is split byte by byte (even / odd positions) into two parts,
-each part is signed separately with HMAC, and the two tags are bound
-together by a final HMAC (see split_hmac).
-
-Only basic built-ins are used (int arithmetic, bytes/bytearray, len, range).
-No hashlib, hmac, struct or other library modules.
-"""
-
-# ---------------------------------------------------------------------------
-# SHA-256 (FIPS 180-4)
-# ---------------------------------------------------------------------------
-
 MASK32 = 0xFFFFFFFF
 
-# First 32 bits of the fractional parts of the cube roots of the first 64 primes.
+# SHA-256 round constants.
 K = [
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
     0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
@@ -26,14 +12,14 @@ K = [
     0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
 ]
 
-# First 32 bits of the fractional parts of the square roots of the first 8 primes.
+# SHA-256 initial hash state.
 H0 = [
     0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
     0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
 ]
 
-SHA256_BLOCK_SIZE = 64   # bytes
-SHA256_DIGEST_SIZE = 32  # bytes
+SHA256_BLOCK_SIZE = 64
+SHA256_DIGEST_SIZE = 32
 
 
 def _rotr(x, n):
@@ -115,20 +101,14 @@ def sha256(message):
     return bytes(digest)
 
 
-# ---------------------------------------------------------------------------
-# HMAC (RFC 2104):  HMAC(K, m) = H((K' ^ opad) || H((K' ^ ipad) || m))
-# ---------------------------------------------------------------------------
-
 IPAD = 0x36
 OPAD = 0x5C
 
 
 def hmac_sha256(key, message):
-    """Return the 32-byte HMAC-SHA256 tag of `message` under `key`."""
-    # Keys longer than the block size are hashed first.
+    """Return the 32-byte HMAC-SHA256 tag: H((K ^ opad) || H((K ^ ipad) || m))."""
     if len(key) > SHA256_BLOCK_SIZE:
         key = sha256(key)
-    # Then right-padded with zeros to the block size.
     key = bytes(key) + bytes(SHA256_BLOCK_SIZE - len(key))
 
     inner_key = bytes(k ^ IPAD for k in key)
@@ -138,17 +118,8 @@ def hmac_sha256(key, message):
     return sha256(outer_key + inner_hash)
 
 
-# ---------------------------------------------------------------------------
-# The twist: split the message byte by byte into two parts, sign each part.
-# ---------------------------------------------------------------------------
-
 def split_message(message):
-    """Interleaved split: even-indexed bytes -> part 1, odd-indexed -> part 2.
-
-    The split is injective: (part1, part2) determine the message uniquely
-    (len(part1) - len(part2) is always 0 or 1), so different messages
-    always give different pairs of parts.
-    """
+    """Split into even-indexed bytes (part 1) and odd-indexed bytes (part 2)."""
     return message[0::2], message[1::2]
 
 
@@ -163,18 +134,13 @@ def join_message(part1, part2):
 
 
 def naive_split_hmac(key, message):
-    """INSECURE: 64-byte tag HMAC(key, part1) || HMAC(key, part2).
-
-    The parts are not bound together, so parts (and their tag halves) of two
-    signed messages can be mixed into a valid tag for an unsigned message.
-    Kept only for comparison / demonstration.
-    """
+    """Insecure variant: HMAC(key, part1) || HMAC(key, part2)."""
     part1, part2 = split_message(message)
     return hmac_sha256(key, part1) + hmac_sha256(key, part2)
 
 
 def derive_keys(key):
-    """Derive three independent-looking subkeys from the master key."""
+    """Derive subkeys K1, K2, K3 from the master key."""
     return (
         hmac_sha256(key, b"part-1"),
         hmac_sha256(key, b"part-2"),
@@ -183,17 +149,7 @@ def derive_keys(key):
 
 
 def split_hmac(key, message):
-    """Two-level split HMAC, 32-byte tag:
-
-        T1  = HMAC(K1, part1)
-        T2  = HMAC(K2, part2)        (T1 and T2 are independent computations)
-        tag = HMAC(K3, T1 || T2)
-
-    Distinct messages -> distinct (part1, part2) -> (T1, T2) distinct except
-    with negligible probability -> the outer HMAC sees a fresh input.
-    Separate K1/K2 stop the two parts from being swapped with each other;
-    the outer HMAC binds the parts, so mixing parts of messages fails.
-    """
+    """Return HMAC(K3, HMAC(K1, part1) || HMAC(K2, part2))."""
     k1, k2, k3 = derive_keys(key)
     part1, part2 = split_message(message)
     t1 = hmac_sha256(k1, part1)
@@ -202,7 +158,7 @@ def split_hmac(key, message):
 
 
 def constant_time_equal(a, b):
-    """Compare two byte strings without returning early on the first mismatch."""
+    """Compare byte strings in constant time."""
     if len(a) != len(b):
         return False
     diff = 0

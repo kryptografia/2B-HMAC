@@ -1,8 +1,4 @@
-"""
-Tests for split_hmac.py. The standard library hashlib/hmac are used here
-ONLY as a reference to check the from-scratch implementation.
-Run with:  python -m unittest -v
-"""
+"""Tests for split_hmac.py; hashlib/hmac are used only as a reference."""
 import hashlib
 import hmac as std_hmac
 import os
@@ -24,7 +20,6 @@ class TestSHA256(unittest.TestCase):
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
 
     def test_against_hashlib(self):
-        # Lengths around the 55/56/64-byte padding boundaries matter most.
         for n in list(range(0, 130)) + [1000, 4096]:
             data = os.urandom(n)
             self.assertEqual(sha256(data), hashlib.sha256(data).digest(), n)
@@ -39,7 +34,6 @@ class TestHMAC(unittest.TestCase):
              "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"),
             (b"\xaa" * 20, b"\xdd" * 50,
              "773ea91e36800e46854db8ebd09181a72959098b3ef8c122d9635514ced565fe"),
-            # Key longer than block size -> gets hashed.
             (b"\xaa" * 131, b"Test Using Larger Than Block-Size Key - Hash Key First",
              "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54"),
         ]
@@ -81,7 +75,6 @@ class TestSplitHMAC(unittest.TestCase):
         self.assertEqual(len({k1, k2, k3}), 3)
 
     def test_parts_not_swappable(self):
-        # Swapping part contents must change the tag (separate K1 / K2).
         key = b"secret"
         self.assertNotEqual(split_hmac(key, b"abab"), split_hmac(key, b"baba"))
 
@@ -97,15 +90,13 @@ class TestSplitHMAC(unittest.TestCase):
 
 
 class TestMixAndMatch(unittest.TestCase):
-    """Attacker sees tags of m1 and m2 and builds a message from part 1 of m1
-    and part 2 of m2, which the key holder never signed."""
     key = b"secret"
     m1, m2 = b"pay Bob $10", b"pay Eve $99"
 
     def forged_message(self):
         p1, _ = split_message(self.m1)
         _, p2 = split_message(self.m2)
-        return join_message(p1, p2)     # b"pay Bvb $90"
+        return join_message(p1, p2)
 
     def test_naive_scheme_is_forgeable(self):
         t1 = naive_split_hmac(self.key, self.m1)
@@ -118,7 +109,6 @@ class TestMixAndMatch(unittest.TestCase):
         t1 = split_hmac(self.key, self.m1)
         t2 = split_hmac(self.key, self.m2)
         forged = self.forged_message()
-        # No combination of the observed tags verifies the forged message.
         for candidate in (t1, t2, t1[:16] + t2[16:], t2[:16] + t1[16:]):
             self.assertFalse(verify_split_hmac(self.key, forged, candidate))
 
